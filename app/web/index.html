@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="vi" data-type="software">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#10161f" />
+    <meta name="page-type" content="software" />
+    <meta name="site-kind" content="software" />
+    <title>Orbit Dashcam</title>
+    <link rel="stylesheet" href="/static/styles.css?v=lane-track-1" />
+    <script src="/static/app.js?v=road-lane-tracking-1" defer></script>
+  </head>
+  <body>
+    <main id="workspace">
+      <div id="viewport" class="viewport">
+        <video id="camera" aria-label="Video dashcam" playsinline muted disablepictureinpicture hidden></video>
+        <canvas id="overlay" aria-hidden="true"></canvas>
+        <div id="emptyState" class="empty-state">
+          <h1>Chọn nguồn hình ảnh</h1>
+        </div>
+      </div>
+
+      <header class="hud-header">
+        <strong>Orbit Dashcam</strong>
+        <p id="health" class="health" role="status">Đang kết nối</p>
+      </header>
+      <div class="hud-notices">
+        <p id="detectionNotice" class="detection-notice" role="status" hidden></p>
+        <p id="laneNotice" class="lane-notice" role="status" hidden></p>
+      </div>
+
+      <section id="visionPanel" class="vision" aria-labelledby="visionTitle" hidden>
+        <header class="vision-header">
+          <h2 id="visionTitle">Sơ đồ nhận diện</h2>
+          <span id="visionScale">Theo khung ảnh</span>
+        </header>
+        <div class="vision-viewport">
+          <canvas id="visionCanvas" aria-hidden="true"></canvas>
+          <p id="visionEmpty">Đang chờ nhận diện…</p>
+        </div>
+      </section>
+
+      <div class="hud-controls" aria-label="Điều khiển dashcam" role="group">
+        <p id="message" class="message" role="status" hidden></p>
+        <div class="control-row">
+          <details id="sourceMenu" class="source-menu" open>
+            <summary class="button">Nguồn</summary>
+            <div class="source-actions">
+              <p id="sourceName" class="source-name" hidden></p>
+              <label class="button primary file-button">
+                Chọn video
+                <input id="fileInput" type="file" accept="video/*,.mkv,.avi" aria-label="Chọn video dashcam" />
+              </label>
+              <button id="cameraButton" class="button" type="button">Mở camera</button>
+            </div>
+          </details>
+
+          <button id="analyzeButton" class="button analysis-button" type="button" aria-pressed="false" hidden disabled>Phân tích</button>
+          <details id="detailPanel" class="detail-panel" hidden>
+            <summary class="button">Chi tiết</summary>
+            <div class="details-content">
+              <label class="mask-control"><input id="roadToggle" type="checkbox" checked /> Hiện vùng mặt đường</label>
+              <dl class="metrics" aria-label="Kết quả khung hình gần nhất">
+                <div><dt>Mặt đường</dt><dd id="roadMetric">—</dd></div>
+                <div><dt><i class="vehicle"></i>Xe</dt><dd id="vehicleMetric">—</dd></div>
+                <div><dt><i class="two-wheeler"></i>Xe hai bánh</dt><dd id="bikeMetric">—</dd></div>
+                <div><dt><i class="person"></i>Người đi bộ</dt><dd id="personMetric">—</dd></div>
+                <div><dt><i class="obstacle"></i>Vật cản</dt><dd id="obstacleMetric">—</dd></div>
+                <div><dt>Suy luận</dt><dd id="latencyMetric">—</dd></div>
+              </dl>
+            </div>
+          </details>
+
+          <button id="fullscreenButton" class="button fullscreen-button" type="button" aria-label="Toàn màn hình" title="Toàn màn hình" hidden>
+            <span aria-hidden="true"></span>
+          </button>
+        </div>
+        <div id="playback" class="playback" role="group" aria-label="Phát video" hidden>
+          <button id="playButton" class="button playback-button play-button" type="button" aria-label="Phát video" title="Phát video" disabled></button>
+          <input id="seekBar" class="seek-bar" type="range" min="0" max="0" step="0.01" value="0" aria-label="Vị trí phát video" disabled />
+          <div class="playback-time"><span id="elapsedTime">0:00</span><span class="time-divider">/</span><span id="totalTime">0:00</span></div>
+          <button id="muteButton" class="button playback-button mute-button" type="button" aria-label="Bật tiếng" title="Bật tiếng">Bật tiếng</button>
+        </div>
+      </div>
+      <p class="parked-note">Chỉ xem khi xe đã đỗ</p>
+    </main>
+  </body>
+</html>

@@ -1,0 +1,19 @@
+server:
+  host: "127.0.0.1"
+  port: 8000
+  debug: false
+
+api:
+  max_image_bytes: 8388608
+  max_image_pixels: 12000000
+  max_pending_analyses: 3
+  max_navigation_sessions: 8
+  navigation_session_ttl_seconds: 300
+
+frame_processing:
+  web_analysis_max_width: 512
+  web_jpeg_quality: 0.72
+
+logging:
+  level: "INFO"
+  format: "json"

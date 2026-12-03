@@ -1,0 +1,62 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  quality:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install project
+        run: |
+          python -m pip install "uv==0.11.23"
+          uv sync --locked --all-extras
+
+      - name: Check installed dependencies
+        run: uv pip check
+
+      - name: Lint
+        run: uv run ruff check app
+
+      - name: Test with branch coverage
+        run: |
+          uv run pytest app/tests -q --cov=app --cov-branch --cov-report=term-missing
+
+      - name: Build package
+        run: uv run python -m build
+
+  security:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install audit tools and project
+        run: |
+          python -m pip install "uv==0.11.23"
+          uv sync --locked --all-extras
+
+      - name: Audit dependencies
+        run: uv run pip-audit
+
+      - name: Scan application code
+        run: uv run bandit -q -r app -x app/tests -ll
