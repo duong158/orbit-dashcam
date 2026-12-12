@@ -1,10 +1,21 @@
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
-import torch
 
 from app.vision.traffic_sign import TrafficSignDetector, load_vietnamese_labels
+
+
+class _FakeTensor:
+    def __init__(self, data: np.ndarray):
+        self._data = data
+
+    def cpu(self) -> "_FakeTensor":
+        return self
+
+    def numpy(self) -> np.ndarray:
+        return self._data
 
 
 def test_load_vietnamese_labels_reads_utf8_sig_csv(tmp_path: Path):
@@ -35,16 +46,18 @@ def test_traffic_sign_detector_converts_clips_and_sorts(monkeypatch, tmp_path: P
     )
 
     class FakeBoxes:
-        xyxy = torch.tensor(
-            [
-                [-5.0, 10.0, 25.0, 40.0],
-                [50.0, 20.0, 120.0, 110.0],
-                [30.0, 30.0, 30.0, 50.0],  # zero-width degenerate box
-            ],
-            dtype=torch.float32,
+        xyxy = _FakeTensor(
+            np.array(
+                [
+                    [-5.0, 10.0, 25.0, 40.0],
+                    [50.0, 20.0, 120.0, 110.0],
+                    [30.0, 30.0, 30.0, 50.0],  # zero-width degenerate box
+                ],
+                dtype=np.float32,
+            )
         )
-        conf = torch.tensor([0.72, 0.91, 0.99], dtype=torch.float32)
-        cls = torch.tensor([0, 64, 0], dtype=torch.int64)
+        conf = _FakeTensor(np.array([0.72, 0.91, 0.99], dtype=np.float32))
+        cls = _FakeTensor(np.array([0, 64, 0], dtype=np.int64))
 
         def __len__(self) -> int:
             return 3
@@ -59,9 +72,13 @@ def test_traffic_sign_detector_converts_clips_and_sorts(monkeypatch, tmp_path: P
             self.calls.append((frame.shape, kwargs))
             return [SimpleNamespace(boxes=FakeBoxes())]
 
-    import ultralytics
+    monkeypatch.setitem(
+        sys.modules,
+        "torch",
+        SimpleNamespace(cuda=SimpleNamespace(is_available=lambda: False)),
+    )
+    monkeypatch.setitem(sys.modules, "ultralytics", SimpleNamespace(YOLO=FakeYOLO))
 
-    monkeypatch.setattr(ultralytics, "YOLO", FakeYOLO)
     detector = TrafficSignDetector(
         weights_path=tmp_path / "best.pt",
         labels_path=csv_path,
