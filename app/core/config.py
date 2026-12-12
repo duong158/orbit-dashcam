@@ -139,9 +139,29 @@ class DepthModelConfig(BaseModel):
     device: str = "cuda"
 
 
+class TrafficModelConfig(BaseModel):
+    enabled: bool = True
+    weights_path: str = "models/yolo11n-coco/yolo11n.pt"
+    device: str = "cuda"
+    imgsz: int = Field(default=480, ge=256, le=1280)
+    conf_threshold: float = Field(default=0.35, ge=0.05, le=0.95)
+
+
+class TrafficSignModelConfig(BaseModel):
+    enabled: bool = True
+    weights_path: str = "models/yolo-vn-traffic-sign/best.pt"
+    labels_path: str = "models/yolo-vn-traffic-sign/classid.csv"
+    device: str = "cuda"
+    imgsz: int = Field(default=640, ge=256, le=1280)
+    conf_threshold: float = Field(default=0.25, ge=0.05, le=0.95)
+    iou_threshold: float = Field(default=0.45, ge=0.1, le=0.95)
+
+
 class ModelsConfig(BaseModel):
     segmentation: SegmentationModelConfig = Field(default_factory=SegmentationModelConfig)
     depth: DepthModelConfig = Field(default_factory=DepthModelConfig)
+    traffic: TrafficModelConfig = Field(default_factory=TrafficModelConfig)
+    traffic_sign: TrafficSignModelConfig = Field(default_factory=TrafficSignModelConfig)
 
 
 class AppConfig(BaseModel):

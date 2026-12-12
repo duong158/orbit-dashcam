@@ -9,7 +9,7 @@ from typing import Annotated, Literal
 import cv2
 import numpy as np
 from fastapi import APIRouter, File, HTTPException, Query, Request, UploadFile
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from app.core.config import get_config
 from app.core.errors import InferenceQueueFullError
@@ -17,6 +17,7 @@ from app.core.metrics import metrics
 from app.core.types import SemanticClass
 from app.vision.dashcam_depth import SceneDepth, build_scene_depth
 from app.vision.lane_detection import LaneEstimate
+from app.vision.traffic_sign import TrafficSignDetection
 
 router = APIRouter()
 _UPLOAD_CHUNK_BYTES = 64 * 1024
@@ -34,7 +35,16 @@ async def health_check(request: Request):
         "models_loaded": status == "ready",
         "app_mode": "demo" if pipeline and pipeline.mock else "real",
         "segmentation_model": "mock" if pipeline and pipeline.mock else "segformer",
-        "dashcam_detector": "rtdetr-v2-s" if pipeline and pipeline.detector else None,
+        "dashcam_detector": (
+            getattr(pipeline.detector, "model_name", "rtdetr-v2-s")
+            if pipeline and pipeline.detector
+            else None
+        ),
+        "dashcam_traffic_sign_detector": (
+            "yolo11-vn-traffic-sign"
+            if pipeline and getattr(pipeline, "sign_detector", None)
+            else None
+        ),
         "dashcam_scene_depth": "depth-anything-v2-small" if pipeline and pipeline.depth else None,
         "dashcam_lane_model": pipeline.lane_model if pipeline else None,
         "web_analysis_max_width": config.web_analysis_max_width,
@@ -131,6 +141,7 @@ class DashcamFrame(BaseModel):
     road_fraction: float
     road_overlay: str
     objects: list[DashcamObject]
+    traffic_signs: list[TrafficSignDetection] = Field(default_factory=list)
     focus_index: int | None = None
     ego_lane: LaneEstimate | None = None
     scene_depth: SceneDepth | None = None
@@ -164,11 +175,14 @@ async def analyze_dashcam(
     session = request.headers.get("X-Navigation-Session", "default")[:128]
     started = perf_counter()
     try:
-        segmentation, lane, inverse_depth, detected = await pipeline.analyze(frame, source_id, session)
+        segmentation, lane, inverse_depth, detected, *extra = await pipeline.analyze(
+            frame, source_id, session
+        )
     except InferenceQueueFullError as error:
         raise HTTPException(
             status_code=429, detail=str(error), headers={"Retry-After": "1"},
         ) from error
+    traffic_signs = extra[0] if extra else []
 
     mask = segmentation.get_class_mask()
     if mask is None:
@@ -217,6 +231,7 @@ async def analyze_dashcam(
     return DashcamFrame(
         width=width, height=height, road_fraction=float(road.mean()),
         road_overlay=_encode_overlay_png(overlay), objects=objects,
+        traffic_signs=traffic_signs,
         focus_index=focus_index, ego_lane=lane, scene_depth=scene_depth,
         inference_ms=inference_ms,
     )

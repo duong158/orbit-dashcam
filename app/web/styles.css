@@ -12,6 +12,7 @@
   --vehicle: #a8bfdf;
   --two-wheeler: #a7e087;
   --person: #ed9dca;
+  --traffic-sign: #5ee88a;
   accent-color: var(--accent);
 }
 
@@ -61,29 +62,6 @@ html, body { overflow: hidden; }
 }
 .empty-state h1 { font-size: clamp(1.55rem, 4.5vw, 3.25rem); letter-spacing: -.03em; text-wrap: balance; }
 
-.vision {
-  position: absolute;
-  top: var(--top);
-  right: var(--right);
-  width: clamp(190px, 21vw, 325px);
-  overflow: hidden;
-  border: 1px solid var(--line);
-  border-radius: 9px;
-  background: var(--panel);
-}
-.vision-header { display: flex; justify-content: space-between; align-items: center; gap: 4px 8px; padding: 8px 10px; }
-.vision-header h2 { font-size: .8125rem; line-height: 1.25; }
-.vision-header span { color: var(--muted); font-size: .6875rem; text-align: right; }
-.vision-viewport { position: relative; height: clamp(104px, 23dvh, 208px); background: #101923; }
-#visionCanvas { display: block; width: 100%; height: 100%; }
-#visionEmpty {
-  position: absolute;
-  top: 37%;
-  inset-inline: 6px;
-  color: var(--muted);
-  text-align: center;
-  font-size: .75rem;
-}
 .hud-notices {
   position: absolute;
   top: var(--top);
@@ -97,7 +75,7 @@ html, body { overflow: hidden; }
   gap: 5px;
   pointer-events: none;
 }
-.detection-notice, .lane-notice {
+.detection-notice, .lane-notice, .sign-notice {
   padding: 8px 11px;
   border: 1px solid var(--accent);
   border-radius: 8px;
@@ -106,6 +84,11 @@ html, body { overflow: hidden; }
   font-size: .875rem;
   font-weight: 650;
   text-align: center;
+}
+.sign-notice {
+  border-color: var(--traffic-sign);
+  background: #11291b;
+  color: #c8f9d6;
 }
 .lane-notice {
   border-color: #70d8cc;
@@ -226,6 +209,10 @@ main:not(.has-source) .source-menu summary { display: none; }
 }
 .mask-control { display: flex; align-items: center; gap: 8px; min-height: 44px; cursor: pointer; font-size: .8125rem; }
 .mask-control input { margin: 0; width: 16px; height: 16px; }
+.lane-legend { display: flex; flex-wrap: wrap; gap: 4px 12px; margin: 0 0 8px; color: var(--muted); font-size: .75rem; }
+.lane-legend span { display: inline-flex; align-items: center; gap: 6px; }
+.lane-legend span::before { content: ""; width: 12px; height: 3px; border-radius: 2px; background: #82eadc; }
+.lane-legend span + span::before { background: #9ebcf1; }
 .metrics { display: grid; gap: 7px; padding: 8px 0 2px; border-top: 1px solid var(--line); font-size: .8125rem; }
 .metrics div { display: flex; justify-content: space-between; gap: 8px; }
 .metrics dt { display: flex; align-items: center; gap: 6px; color: var(--muted); }
@@ -235,6 +222,7 @@ main:not(.has-source) .source-menu summary { display: none; }
 .two-wheeler { background: var(--two-wheeler); }
 .person { background: var(--person); }
 .obstacle { background: #f6a18b; }
+.traffic-sign { background: var(--traffic-sign); }
 .fullscreen-button { min-width: 44px; }
 .fullscreen-button span {
   width: 17px;
@@ -274,19 +262,12 @@ main:not(.has-source) .source-menu summary { display: none; }
 
 
 @media (max-width: 990px) {
-  .has-source .hud-header { max-width: calc(100% - var(--left) - var(--right) - clamp(145px, 25vw, 190px) - 8px); }
-  .vision { width: clamp(145px, 25vw, 190px); }
-  .vision-header { padding: 6px 7px; }
-  .vision-header h2 { font-size: .75rem; }
-  .vision-header span { font-size: .625rem; }
   .hud-notices {
     top: calc(var(--top) + 62px);
     left: var(--left);
     translate: none;
-    max-width: calc(100% - var(--left) - var(--right) - clamp(145px, 25vw, 190px) - 8px);
   }
-  .detection-notice, .lane-notice { padding: 6px 7px; font-size: .75rem; }
-
+  .detection-notice, .lane-notice, .sign-notice { padding: 6px 7px; font-size: .75rem; }
 }
 @media (max-width: 870px) {
   .has-source .parked-note { bottom: calc(var(--bottom) + 108px); }
@@ -294,5 +275,4 @@ main:not(.has-source) .source-menu summary { display: none; }
 }
 @media (max-width: 350px) {
   .button { padding-inline: 8px; font-size: .8125rem; }
-  .vision-header span { max-width: 44px; }
 }

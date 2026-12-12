@@ -25,17 +25,9 @@ const sourceMenu = $("sourceMenu");
 const detailPanel = $("detailPanel");
 const detectionNotice = $("detectionNotice");
 const laneNotice = $("laneNotice");
+const signNotice = $("signNotice");
 const workspace = $("workspace");
-const visionPanel = $("visionPanel");
 const fullscreenButton = $("fullscreenButton");
-const visionCanvas = $("visionCanvas");
-const visionContext = visionCanvas.getContext("2d");
-const visionEmpty = $("visionEmpty");
-const visionScale = $("visionScale");
-const roadTile = document.createElement("canvas");
-roadTile.width = 128;
-roadTile.height = 72;
-const roadTileContext = roadTile.getContext("2d", { willReadFrequently: true });
 const roadFill = document.createElement("canvas");
 const roadFillContext = roadFill.getContext("2d", { willReadFrequently: true });
 const roadFade = document.createElement("canvas");
@@ -43,7 +35,7 @@ const roadFadeContext = roadFade.getContext("2d");
 const session = crypto.randomUUID();
 
 const objectLaneLabels = {
-  inside: "cùng làn",
+  inside: "trong làn đã chọn",
   outside: "ngoài làn",
   unknown: "chưa rõ làn",
 };
@@ -54,6 +46,8 @@ const laneLabels = {
   center: "Gần giữa làn",
   left: "Gần biên trái",
   right: "Gần biên phải",
+  "nearest-left": "Làn gần nhất bên trái",
+  "nearest-right": "Làn gần nhất bên phải",
 };
 
 const labels = {
@@ -79,6 +73,7 @@ let scrubbing = false;
 let roadFadeStarted = -Infinity;
 const laneTransitionSeconds = .5;
 const laneTrackingTimeout = 1.25;
+const markingHoldSeconds = 1.2;
 let lastLane;
 let lastScene;
 let laneExpiry;
@@ -124,7 +119,6 @@ function syncControls() {
   analyzeButton.textContent = active ? "Tắt phân tích" : "Bật phân tích";
   analyzeButton.setAttribute("aria-pressed", String(active));
   $("cameraButton").textContent = source?.stream ? "Tắt camera" : "Mở camera";
-  drawVision();
 }
 
 function reportFrame(data) {
@@ -135,16 +129,18 @@ function reportFrame(data) {
   $("bikeMetric").textContent = data ? counts.two_wheeler : "—";
   $("personMetric").textContent = data ? counts.person : "—";
   $("obstacleMetric").textContent = data ? counts.obstacle : "—";
+  $("signMetric").textContent = data ? (data.traffic_signs?.length ?? 0) : "—";
   $("latencyMetric").textContent = data ? `${Math.round(data.inference_ms)} ms` : "—";
 
   reportFocus(data);
-  reportLane(data?.ego_lane);
-  drawVision();
+  reportLane(data?.travel_lane ?? data?.ego_lane);
+  reportSigns(data?.traffic_signs ?? []);
 }
 
 function reportFocus(data) {
   const focus = data?.objects[data.focus_index];
-  const suffix = data?.ego_lane?.held ? "đang được theo dõi" : data?.ego_lane ? "cùng làn" : "phía trước";
+  const suffix = data?.travel_lane?.held ? "đang được theo dõi"
+    : data?.travel_lane ? "trong làn đã chọn" : "phía trước";
   const message = focus ? `${labels[focus.kind][0]} ${suffix}` : "";
   if (detectionNotice.textContent !== message) detectionNotice.textContent = message;
   detectionNotice.hidden = !message;
@@ -159,7 +155,15 @@ function reportLane(lane) {
   laneNotice.hidden = !position;
 }
 
-let visionFrame = null;
+function reportSigns(signs) {
+  const unique = [];
+  for (const sign of signs) {
+    if (sign?.label && !unique.includes(sign.label)) unique.push(sign.label);
+  }
+  const message = unique.length ? `Biển báo: ${unique.slice(0, 2).join(" · ")}` : "";
+  if (signNotice.textContent !== message) signNotice.textContent = message;
+  signNotice.hidden = !message;
+}
 
 function laneScene() {
   const { width, height } = laneProbe;
@@ -176,6 +180,39 @@ function laneX(points, y) {
   const [x0, y0] = points[upper - 1];
   const [x1, y1] = points[upper];
   return x0 + (x1 - x0) * (y - y0) / (y1 - y0);
+}
+
+function sameMarking(left, right) {
+  const top = Math.max(left[0][1], right[0][1]);
+  const bottom = Math.min(left.at(-1)[1], right.at(-1)[1]);
+  const shorterSpan = Math.min(left.at(-1)[1] - left[0][1], right.at(-1)[1] - right[0][1]);
+  return bottom > top && bottom - top >= Math.min(.08, shorterSpan / 2) &&
+    [top, (top + bottom) / 2, bottom]
+    .every((y) => Math.abs(laneX(left, y) - laneX(right, y)) <= .035);
+}
+
+function trackMarkings(detected, previous, at, sceneCut) {
+  const missing = sceneCut ? [] : previous.filter((line) => at - line.at < markingHoldSeconds);
+  const current = detected.map((points) => {
+    const match = missing.findIndex((line) => sameMarking(points, line.points));
+    if (match >= 0) missing.splice(match, 1);
+    return { points, at, held: false };
+  });
+  return current.concat(missing.map((line) => ({ ...line, held: true }))).slice(0, 5);
+}
+
+function expireHeldMarkings() {
+  if (!result) return;
+  const visible = result.lane_markings.filter((line) =>
+    !line.held || video.currentTime - line.at < markingHoldSeconds);
+  if (visible.length === result.lane_markings.length) return;
+  const previous = result.travel_lane;
+  result.lane_markings = visible;
+  if (previous?.held) {
+    refreshTravelLane();
+    return;
+  }
+  drawOverlay();
 }
 
 function laneRelation(object, width, height, lane, enterMargin = 1) {
@@ -269,8 +306,8 @@ function laneTails(previous, current) {
 function expireLaneTails() {
   if (!result?.ego_lane?.tails?.length) return;
   result.ego_lane.tails = [];
+  if (result.travel_lane?.tails) result.travel_lane.tails = [];
   drawOverlay();
-  drawVision();
 }
 
 function alignLaneToPaint(lane, pixels, width, height) {
@@ -318,39 +355,6 @@ function followVisiblePaint(lane) {
 function sceneChanged(scene) {
   return lastScene && scene.reduce((sum, value, index) =>
     sum + Math.abs(value - lastScene[index]), 0) > scene.length * 48;
-}
-
-function smoothSceneDepth(data, scene) {
-  const depth = data.scene_depth;
-  const previous = result?.scene_depth;
-  if (!depth || !previous || previous.rows.length !== depth.rows.length || sceneChanged(scene)) return depth;
-
-  const rows = depth.rows.map((value, index) => .72 * value + .28 * previous.rows[index]);
-  const objects = depth.objects.map((value, index) => {
-    if (value == null) return null;
-    const current = data.objects[index];
-    let overlap = .32;
-    let earlier = null;
-    for (const [j, object] of result.objects.entries()) {
-      if (object.kind !== current.kind || previous.objects[j] == null) continue;
-      const score = boxOverlap(current.box, object.box);
-      if (score > overlap) {
-        overlap = score;
-        earlier = previous.objects[j];
-      }
-    }
-    return earlier != null && Math.abs(earlier - value) < .20 ? .65 * value + .35 * earlier : value;
-  });
-  return { rows, objects };
-}
-
-function sceneCloseness(rows, row, estimate) {
-  const imageCloseness = Math.pow(row, 1.5);
-  if (!rows) return imageCloseness;
-  const i = row * (rows.length - 1);
-  const left = Math.floor(i);
-  const floorDepth = rows[left] + (rows[Math.min(left + 1, rows.length - 1)] - rows[left]) * (i - left);
-  return .88 * (estimate ?? floorDepth) + .12 * imageCloseness;
 }
 
 function trackLane(next, at, scene) {
@@ -429,173 +433,120 @@ function expireLane() {
   if (result.ego_lane.position === "unknown") return;
   lastLane = null;
   result.ego_lane = { position: "unknown" };
+  refreshTravelLane();
+}
+
+function refreshTravelLane() {
+  result.travel_lane = selectTravelLane(result.ego_lane, result.lane_markings);
   result.focus_index = null;
   result.lane_relations = null;
   focusTrack = pendingFocus = null;
-  reportLane(result.ego_lane);
+  reportLane(result.travel_lane ?? result.ego_lane);
   reportFocus(result);
   drawOverlay();
-  drawVision();
 }
 
-function drawLaneLines(ctx, lane, project, scale) {
-  if (!lane || lane.position === "unknown") return;
+function laneBand(left, right) {
+  const top = Math.max(left[0][1], right[0][1]);
+  const bottom = Math.min(left.at(-1)[1], right.at(-1)[1]);
+  if (top >= bottom) return null;
+
+  const rows = [...new Set([top, bottom, ...left.map(([, y]) => y), ...right.map(([, y]) => y)])]
+    .filter((y) => top <= y && y <= bottom)
+    .sort((a, b) => a - b);
+  const leftEdge = rows.map((y) => [laneX(left, y), y]);
+  const rightEdge = rows.map((y) => [laneX(right, y), y]);
+  return leftEdge.every(([x], index) => x <= rightEdge[index][0]) &&
+    leftEdge.some(([x], index) => x < rightEdge[index][0]) ? [leftEdge, rightEdge] : null;
+}
+
+function selectTravelLane(lane, markings) {
+  let best = null;
+  let bestScore = Infinity;
+  const consider = (first, second, tails) => {
+    const top = Math.max(first.points[0][1], second.points[0][1]);
+    const bottom = Math.min(first.points.at(-1)[1], second.points.at(-1)[1]);
+    if (top >= bottom) return;
+    const row = Math.max(top, Math.min(.90, bottom));
+    const order = laneX(first.points, row) - laneX(second.points, row) ||
+      laneX(first.points, top) - laneX(second.points, top) ||
+      laneX(first.points, bottom) - laneX(second.points, bottom);
+    const [left, right] = order <= 0 ? [first, second] : [second, first];
+    const band = laneBand(left.points, right.points);
+    if (!band) return;
+    const leftX = laneX(left.points, row);
+    const rightX = laneX(right.points, row);
+    if (markings.some(({ points, held }) => {
+      const x = laneX(points, row);
+      return !held && leftX + .035 < x && x < rightX - .035;
+    })) return;
+    const width = rightX - leftX;
+    const relative = width > 0 ? (.5 - leftX) / width : .5;
+    const position = rightX < .5 ? "nearest-left" : leftX > .5 ? "nearest-right"
+      : relative < .27 ? "left" : relative > .73 ? "right" : "center";
+    // Compare near the bottom of frame, favoring centered pairs of plausible width.
+    const distance = Math.max(0, leftX - .5, .5 - rightX);
+    const held = left.held || right.held;
+    const score = distance > 0 ? 1 + distance : Math.abs((leftX + rightX) / 2 - .5) +
+      .35 * Math.abs(width - .30) + .25 * Math.abs(row - .90) + (held ? .05 : 0);
+    if (score >= bestScore) return;
+    bestScore = score;
+    best = { position, held, band, tails, left: left.points, right: right.points,
+      leftHeld: left.held, rightHeld: right.held };
+  };
+
+  if (lane && lane.position !== "unknown") {
+    consider({ points: lane.left, held: lane.held }, { points: lane.right, held: lane.held }, lane.tails);
+  }
+  for (const [index, first] of markings.entries()) {
+    for (const second of markings.slice(index + 1)) {
+      consider(first, second);
+    }
+  }
+  return best;
+}
+
+function drawLaneLines(ctx, markings, fill, project, scale) {
+  if (!markings.length && !fill) return;
   ctx.save();
   ctx.lineJoin = "round";
   ctx.lineCap = "round";
-  const stroke = (points, color, dashed) => {
-    ctx.setLineDash(dashed ? [6 * scale, 5 * scale] : []);
-    ctx.beginPath();
+  const trace = (points, start) => {
     points.forEach(([x, y], index) => {
       const [px, py] = project(x, y);
-      if (index === 0) ctx.moveTo(px, py);
+      if (start && index === 0) ctx.moveTo(px, py);
       else ctx.lineTo(px, py);
     });
-    ctx.lineWidth = 4.5 * scale;
+  };
+  const stroke = (points, color, dashed, width) => {
+    ctx.setLineDash(dashed ? [6 * scale, 5 * scale] : []);
+    ctx.beginPath();
+    trace(points, true);
+    ctx.lineWidth = (width + 2) * scale;
     ctx.strokeStyle = "#101923";
     ctx.stroke();
-    ctx.lineWidth = 2.3 * scale;
+    ctx.lineWidth = width * scale;
     ctx.strokeStyle = color;
     ctx.stroke();
   };
-  stroke(lane.left, lane.position === "left" ? "#ffca55" : "#82eadc", lane.held);
-  stroke(lane.right, lane.position === "right" ? "#ffca55" : "#82eadc", lane.held);
-  for (const tail of lane.tails ?? []) stroke(tail, "#7aa6a4", true);
-  ctx.restore();
-}
-
-function drawVision() {
-  const width = visionCanvas.clientWidth;
-  const height = visionCanvas.clientHeight;
-  if (!width || !height) return;
-  const scale = Math.min(2, devicePixelRatio || 1);
-  if (visionCanvas.width !== Math.round(width * scale) || visionCanvas.height !== Math.round(height * scale)) {
-    visionCanvas.width = Math.round(width * scale);
-    visionCanvas.height = Math.round(height * scale);
-  }
-
-  const ctx = visionContext;
-  ctx.setTransform(scale, 0, 0, scale, 0, 0);
-  ctx.clearRect(0, 0, width, height);
-  const originX = width / 2;
-  const originY = height - 23;
-  const fieldHeight = originY - 12;
-
-  ctx.strokeStyle = "#203143";
-  ctx.beginPath();
-  for (let x = originX % 32; x < width; x += 32) {
-    ctx.moveTo(x, 0);
-    ctx.lineTo(x, height);
-  }
-  for (let y = originY % 32; y < height; y += 32) {
-    ctx.moveTo(0, y);
-    ctx.lineTo(width, y);
-  }
-  ctx.stroke();
-
-  visionEmpty.hidden = Boolean(result);
-  const scaleLabel = result?.scene_depth ? "Gần–xa tương đối" : "Theo khung ảnh";
-  if (visionScale.textContent !== scaleLabel) visionScale.textContent = scaleLabel;
-  if (!result) {
-    const status = !source ? "Chọn nguồn để dựng sơ đồ." : !active ? "Đã tắt phân tích."
-      : ready ? "Đang chờ kết quả nhận diện…" : "Đang chờ mô hình nhận diện…";
-    if (visionEmpty.textContent !== status) visionEmpty.textContent = status;
-  } else {
-    if (visionFrame !== result) {
-      roadTileContext.clearRect(0, 0, roadTile.width, roadTile.height);
-      roadTileContext.drawImage(result.mask, 0, 0, roadTile.width, roadTile.height);
-      const tile = roadTileContext.getImageData(0, 0, roadTile.width, roadTile.height);
-      for (let i = 3; i < tile.data.length; i += 4) {
-        tile.data[i] = tile.data[i] * 4;
-      }
-      roadTileContext.putImageData(tile, 0, 0);
-      visionFrame = result;
-    }
-
-    // Put the road, lane boundaries and objects on the same near/far scale.
-    const rows = result.scene_depth?.rows;
-    const rowY = (v) => 12 + fieldHeight * sceneCloseness(rows, v);
-    const rowWidth = (v) => width * (1 - v * .25);
-    for (let row = 0; row < roadTile.height; row += 1) {
-      const v = row / roadTile.height;
-      const y = Math.round(rowY(v) * scale) / scale;
-      const nextY = Math.round(rowY((row + 1) / roadTile.height) * scale) / scale;
-      if (nextY === y) continue;
-      const stripWidth = rowWidth(v);
-      ctx.drawImage(roadTile, 0, row, roadTile.width, 1,
-        originX - stripWidth / 2, y, stripWidth, nextY - y);
-    }
-
-    drawLaneLines(ctx, result.ego_lane, (x, y) =>
-      [originX + (x - .5) * rowWidth(y), rowY(y)], .65);
-    const ordered = result.objects.map(({ kind, box: [x, y, w, h] }, index) => {
-      const row = Math.min(1, (y + h) / result.height);
-      const near = sceneCloseness(rows, row, result.scene_depth?.objects[index]);
-      return { kind, index, near, x: originX + ((x + w / 2) / result.width - .5) * rowWidth(row) };
-    }).sort((a, b) => a.near - b.near);
-    for (const { kind, index, near, x } of ordered) {
-      drawVisionObject(ctx, kind, x, 12 + fieldHeight * near - 8, .48 + near * .27, index === result.focus_index);
-    }
-  }
-
-  ctx.beginPath();
-  ctx.arc(originX, originY, 12, 0, 2 * Math.PI);
-  ctx.fillStyle = "#142333";
-  ctx.fill();
-  ctx.strokeStyle = "#75cce5";
-  ctx.stroke();
-  ctx.beginPath();
-  ctx.moveTo(originX, originY - 9);
-  ctx.lineTo(originX + 7, originY + 6);
-  ctx.lineTo(originX, originY + 3);
-  ctx.lineTo(originX - 7, originY + 6);
-  ctx.closePath();
-  ctx.fillStyle = "#b5ebf8";
-  ctx.fill();
-}
-
-function drawVisionObject(ctx, kind, x, y, size, focused) {
-  ctx.save();
-  ctx.translate(x, y);
-  ctx.scale(size, size);
-  ctx.fillStyle = labels[kind][1];
-  ctx.strokeStyle = "#0e1825";
-  ctx.lineWidth = 1.3;
-
-  ctx.beginPath();
-  if (kind === "vehicle") {
-    ctx.roundRect(-9, -16, 18, 32, 5);
-    ctx.fill();
-    ctx.stroke();
-    ctx.fillStyle = "#32465d";
-    ctx.fillRect(-6, -9, 12, 6);
-    ctx.fillRect(-6, 6, 12, 4);
-  } else if (kind === "person") {
-    ctx.arc(0, -6, 4, 0, 2 * Math.PI);
-    ctx.roundRect(-4, 0, 8, 10, 4);
-    ctx.fill();
-    ctx.stroke();
-  } else if (kind === "two_wheeler") {
-    ctx.roundRect(-3, -12, 6, 24, 3);
-    ctx.roundRect(-6, -5, 12, 4, 2);
-    ctx.fill();
-    ctx.stroke();
-  } else {
-    ctx.moveTo(0, -9);
-    ctx.lineTo(9, 0);
-    ctx.lineTo(0, 9);
-    ctx.lineTo(-9, 0);
-    ctx.closePath();
-    ctx.fill();
-    ctx.stroke();
-  }
-
-  if (focused) {
+  if (fill) {
+    const [leftEdge, rightEdge] = fill.band;
     ctx.beginPath();
-    ctx.roundRect(-15, -22, 30, 44, 6);
-    ctx.strokeStyle = "#ffca55";
-    ctx.lineWidth = 2;
-    ctx.stroke();
+    trace(leftEdge, true);
+    trace(rightEdge.slice().reverse(), false);
+    ctx.closePath();
+    ctx.fillStyle = fill.held ? "rgba(45, 212, 167, .11)" : "rgba(45, 212, 167, .22)";
+    ctx.fill();
+  }
+  for (const { points, held } of markings) {
+    if (fill && [fill.left, fill.right]
+      .some((edge) => edge === points || sameMarking(points, edge))) continue;
+    stroke(points, fill ? "#9ebcf1" : "#afbac9", held, 1.6);
+  }
+  if (fill) {
+    stroke(fill.left, "#82eadc", fill.leftHeld, 2.5);
+    stroke(fill.right, "#82eadc", fill.rightHeld, 2.5);
+    for (const tail of fill.tails ?? []) stroke(tail, "#7aa6a4", true, 1.6);
   }
   ctx.restore();
 }
@@ -678,7 +629,7 @@ function drawOverlay() {
     context.restore();
   }
 
-  drawLaneLines(context, result.ego_lane, (x, y) =>
+  drawLaneLines(context, result.lane_markings, result.travel_lane, (x, y) =>
     [left + x * frameWidth, top + y * frameHeight], scale);
 
   context.font = `600 ${12 * scale}px "Segoe UI", sans-serif`;
@@ -687,14 +638,15 @@ function drawOverlay() {
   for (const [index, { kind, box: [x, y, w, h] }] of result.objects.entries()) {
     const [objectLabel, color] = labels[kind];
     const focused = index === result.focus_index;
-    if (!focused && !detailPanel.open) continue;
+    const vehicle = kind === "vehicle" || kind === "two_wheeler";
+    if (!vehicle && !focused && !detailPanel.open) continue;
     const px = left + x * frameWidth / result.width;
     const py = top + y * frameHeight / result.height;
     const boxWidth = w * frameWidth / result.width;
     const boxHeight = h * frameHeight / result.height;
     context.strokeStyle = focused ? "#ffca55" : color;
     context.lineWidth = (focused ? 2.4 : 1.5) * scale;
-    if (focused) {
+    if (focused && !vehicle) {
       const dx = Math.min(boxWidth / 3, 14 * scale);
       const dy = Math.min(boxHeight / 3, 14 * scale);
       context.beginPath();
@@ -710,6 +662,7 @@ function drawOverlay() {
       continue;
     }
     context.strokeRect(px, py, boxWidth, boxHeight);
+    if (focused || !detailPanel.open) continue;
     const relation = objectLaneLabels[result.lane_relations?.[index]];
     const label = relation ? `${objectLabel} · ${relation}` : objectLabel;
     const labelWidth = context.measureText(label).width + 8 * scale;
@@ -719,6 +672,46 @@ function drawOverlay() {
     context.fillRect(labelX, labelY, labelWidth, labelHeight);
     context.fillStyle = "#14202a";
     context.fillText(label, labelX + 4 * scale, labelY + 13 * scale);
+  }
+
+  if ($("signToggle").checked && result.traffic_signs?.length) {
+    const placedSigns = [];
+    const sortedSigns = [...result.traffic_signs].sort((a, b) => a.box[1] - b.box[1]);
+    for (const sign of sortedSigns) {
+      const [x, y, w, h] = sign.box;
+      const px = left + x * frameWidth / result.width;
+      const py = top + y * frameHeight / result.height;
+      const boxWidth = w * frameWidth / result.width;
+      const boxHeight = h * frameHeight / result.height;
+      context.strokeStyle = "#5ee88a";
+      context.lineWidth = 2 * scale;
+      context.strokeRect(px, py, boxWidth, boxHeight);
+
+      const label = `${sign.label} ${Math.round(sign.confidence * 100)}%`;
+      const labelWidth = context.measureText(label).width + 8 * scale;
+      const labelX = Math.max(left, Math.min(px, left + Math.max(0, frameWidth - labelWidth)));
+      let labelY = Math.max(top, py - labelHeight - 2 * scale);
+      let step = -(labelHeight + 3 * scale);
+      for (let attempt = 0; attempt < 8; attempt += 1) {
+        const collides = placedSigns.some(([rx, ry, rw, rh]) =>
+          !(labelX + labelWidth <= rx || labelX >= rx + rw || labelY + labelHeight <= ry || labelY >= ry + rh));
+        if (!collides) break;
+        const nextY = labelY + step;
+        if (nextY < top) {
+          step = labelHeight + 3 * scale;
+          labelY = Math.min(top + Math.max(0, frameHeight - labelHeight), py + boxHeight + 2 * scale);
+        } else if (nextY + labelHeight > top + frameHeight) {
+          break;
+        } else {
+          labelY = nextY;
+        }
+      }
+      placedSigns.push([labelX, labelY, labelWidth, labelHeight]);
+      context.fillStyle = "#5ee88a";
+      context.fillRect(labelX, labelY, labelWidth, labelHeight);
+      context.fillStyle = "#0e2015";
+      context.fillText(label, labelX + 4 * scale, labelY + 13 * scale);
+    }
   }
 }
 
@@ -741,7 +734,6 @@ function setSource(next) {
   if (source?.url) URL.revokeObjectURL(source.url);
   source = next;
   workspace.classList.toggle("has-source", Boolean(source));
-  visionPanel.hidden = !source;
   sourceMenu.open = !source;
   detailPanel.open = false;
   detailPanel.hidden = !source;
@@ -813,12 +805,15 @@ async function analyzeFrame() {
     mask.src = `data:image/png;base64,${data.road_overlay}`;
     await mask.decode();
     if (token !== sourceId || !active || !ready || document.hidden) return;
-    updateRoadFill(mask, sceneChanged(scene));
-    const sceneDepth = smoothSceneDepth(data, scene);
+    const sceneCut = sceneChanged(scene);
+    updateRoadFill(mask, sceneCut);
+    const markings = trackMarkings(data.ego_lane?.markings ?? [], result?.lane_markings ?? [],
+      frameTime, sceneCut).filter((line) => !line.held || video.currentTime - line.at < markingHoldSeconds);
     const lane = trackLane(data.ego_lane, frameTime, scene);
-    const focus = trackFocus(data, lane, frameTime);
-    result = { ...data, mask: roadFill, ego_lane: lane, focus_index: focus.index,
-      lane_relations: focus.relations, scene_depth: sceneDepth };
+    const travelLane = selectTravelLane(lane, markings);
+    const focus = trackFocus(data, travelLane ?? lane, frameTime);
+    result = { ...data, lane_markings: markings, ego_lane: lane, travel_lane: travelLane, focus_index: focus.index,
+      lane_relations: focus.relations };
     reportFrame(result);
     drawOverlay();
     showError();
@@ -838,7 +833,7 @@ async function analyzeFrame() {
   } finally {
     busy = false;
     if (!video.paused || lastTime === -1 || token !== sourceId) {
-      schedule(retryDelay || Math.max(0, 145 - (performance.now() - started)));
+      schedule(retryDelay || Math.max(0, 33 - (performance.now() - started)));
     }
   }
 }
@@ -915,6 +910,7 @@ document.addEventListener("fullscreenchange", () => {
 });
 
 $("roadToggle").addEventListener("change", drawOverlay);
+$("signToggle").addEventListener("change", drawOverlay);
 detailPanel.addEventListener("toggle", () => {
   if (detailPanel.open) sourceMenu.open = false;
   drawOverlay();
@@ -978,13 +974,13 @@ video.addEventListener("pause", () => {
   expireLaneTails();
 });
 video.addEventListener("seeking", clearAnalysis);
+video.addEventListener("timeupdate", expireHeldMarkings);
 video.addEventListener("error", () => {
   if (!source) return;
   setSource(null);
   showError("Không phát được video. Hãy thử MP4 (H.264) hoặc WebM.");
 });
 new ResizeObserver(drawOverlay).observe($("viewport"));
-new ResizeObserver(drawVision).observe(visionCanvas);
 window.addEventListener("pagehide", (event) => {
   if (source?.stream || !event.persisted) setSource(null);
 });

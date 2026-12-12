@@ -4,10 +4,10 @@ segmentation:
   # Model type: mock or segformer
   # NVIDIA SegFormer-B2, trained on Cityscapes. See README.md for the pinned source.
   type: "segformer"
-  weights_path: "models/nvidia/segformer-b2-finetuned-cityscapes-1024-1024"
+  weights_path: "models/nvidia/segformer-b0-finetuned-cityscapes-1024-1024"
   revision: ""
   device: "cuda"
-  input_size: [384, 672]
+  input_size: [256, 448]
   use_fp16: true
   # Confidence threshold for predictions
   confidence_threshold: 0.5
@@ -44,6 +44,22 @@ segmentation:
   num_classes: 12
 
 depth:
-  enabled: true
+  enabled: false
   weights_path: "models/depth-anything-v2-small"
   device: "cuda"
+
+traffic:
+  enabled: true
+  weights_path: "models/yolo11n-coco/yolo11n.pt"
+  device: "cuda"
+  imgsz: 480
+  conf_threshold: 0.35
+
+traffic_sign:
+  enabled: true
+  weights_path: "models/yolo-vn-traffic-sign/best.pt"
+  labels_path: "models/yolo-vn-traffic-sign/classid.csv"
+  device: "cuda"
+  imgsz: 640
+  conf_threshold: 0.25
+  iou_threshold: 0.45

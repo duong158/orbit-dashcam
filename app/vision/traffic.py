@@ -1,4 +1,4 @@
-"""Traffic boxes from a local RT-DETRv2 checkpoint."""
+"""Traffic boxes from a local YOLO or RT-DETRv2 checkpoint."""
 
 from pathlib import Path
 
@@ -16,11 +16,30 @@ TRAFFIC_KINDS = {
 
 
 class TrafficDetector:
-    def __init__(self, path: Path, device: str):
+    def __init__(self, path: Path, device: str, imgsz: int = 480, conf: float = 0.35):
         import torch
-        from transformers import RTDetrImageProcessor, RTDetrV2ForObjectDetection
 
         self.torch = torch
+        self.imgsz = imgsz
+        self.conf = conf
+
+        if path.is_file():
+            from ultralytics import YOLO
+
+            self.backend = "yolo"
+            self.model_name = path.stem
+            self.yolo_device = "0" if device == "cuda" and torch.cuda.is_available() else "cpu"
+            self.use_half = self.yolo_device != "cpu"
+            self.model = YOLO(str(path))
+            self.target_classes = [
+                int(k) for k, v in self.model.names.items() if v in TRAFFIC_KINDS
+            ]
+            return
+
+        from transformers import RTDetrImageProcessor, RTDetrV2ForObjectDetection
+
+        self.backend = "rtdetr"
+        self.model_name = "rtdetr-v2-s"
         self.device = torch.device(device if device == "cuda" and torch.cuda.is_available() else "cpu")
         self.processor = RTDetrImageProcessor.from_pretrained(path, local_files_only=True)
         self.model = RTDetrV2ForObjectDetection.from_pretrained(
@@ -29,6 +48,32 @@ class TrafficDetector:
 
     def detect(self, frame: np.ndarray) -> list[tuple[str, tuple[int, int, int, int]]]:
         height, width = frame.shape[:2]
+        if self.backend == "yolo":
+            result = self.model.predict(
+                frame,
+                imgsz=self.imgsz,
+                conf=self.conf,
+                classes=self.target_classes,
+                device=self.yolo_device,
+                half=self.use_half,
+                verbose=False,
+            )[0]
+            if result.boxes is None or len(result.boxes) == 0:
+                return []
+            objects = []
+            xyxy = result.boxes.xyxy.cpu().numpy()
+            classes = result.boxes.cls.cpu().numpy().astype(int)
+            for coords, label in zip(xyxy, classes):
+                kind = TRAFFIC_KINDS.get(self.model.names.get(int(label)))
+                if kind is None:
+                    continue
+                x1, y1, x2, y2 = np.clip(
+                    np.rint(coords).astype(int), 0, [width, height, width, height]
+                ).tolist()
+                if x2 > x1 and y2 > y1:
+                    objects.append((kind, (x1, y1, x2 - x1, y2 - y1)))
+            return objects
+
         rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
         inputs = self.processor(images=rgb, return_tensors="pt").to(self.device)
         with self.torch.inference_mode(), self.torch.autocast(

@@ -2,7 +2,7 @@ import cv2
 import numpy as np
 
 from app.vision.lane_detection import (
-    ROW_ANCHORS, _has_interior_marking, _marking_contrast, _supports_boundaries,
+    ROW_ANCHORS, _clrnet_markings, _has_interior_marking, _marking_contrast, _supports_boundaries,
     decode_clrnet_ego_lane, decode_ego_lane,
 )
 
@@ -38,6 +38,20 @@ def test_clrnet_selects_ego_boundaries_and_holds_on_a_missing_boundary():
     logits[0, 2:4, :2] = (8, 0)
     missing = decode_clrnet_ego_lane(logits, .45)
     assert missing.position == "unknown" and missing.hold_allowed
+
+
+def test_clrnet_markings_survive_without_an_ego_lane_pair():
+    logits = np.zeros((1, 192, 78), dtype=np.float32)
+    logits[0, :, 0] = 8
+    for index, (x, margin) in enumerate(((.30, 2), (.32, 1), (.10, -.3), (.70, -.5))):
+        logits[0, index, :2] = (0, margin)
+        logits[0, index, 5] = .8
+        logits[0, index, 6:] = x
+
+    assert decode_clrnet_ego_lane(logits, .45).position == "unknown"
+    markings = _clrnet_markings(logits, .45)
+    np.testing.assert_allclose([line[0][0] for line in markings], [.30, .10])
+    assert all(line[0][1] < line[-1][1] for line in markings)
 
 
 def test_rejects_single_boundary_and_skips_a_single_bad_anchor():

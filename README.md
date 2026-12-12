@@ -1,6 +1,8 @@
 # Orbit Dashcam
 
-Ứng dụng web cục bộ để xem và phân tích video dashcam từ tệp hoặc camera. Orbit tô mặt đường, vẽ vạch làn, đánh dấu xe và người, và hiển thị độ sâu tương đối trong sơ đồ nhận diện.
+Ứng dụng web cục bộ để xem và phân tích video dashcam từ tệp hoặc camera. Orbit tô mặt đường, vẽ vạch làn và vẽ khung quanh phương tiện trực tiếp trên video.
+
+Orbit chọn và tô xanh ngọc vùng giữa hai vạch gần tâm camera ở phần dưới khung hình. Nếu các vạch chỉ nằm về một phía, Orbit chọn cặp gần nhất ở phía đó. Khung xe được ưu tiên theo làn đã chọn. Các vạch lân cận hiện màu xanh lam. Vạch tạm mất dấu hiện nét đứt tối đa 1,2 giây.
 
 ## Chạy cục bộ
 
@@ -24,6 +26,8 @@ uv run python -m app.main
 | Độ sâu tương đối | [Depth Anything V2 Small](https://huggingface.co/depth-anything/Depth-Anything-V2-Small-hf/blob/5426e4f0f36572d16453bbda7a8389317b1bef99/model.safetensors) | `models/depth-anything-v2-small/model.safetensors` |
 
 SegFormer-B2 là checkpoint cần để phân tích thật. Ba checkpoint còn lại là tùy chọn. Nếu thiếu RT-DETR, Orbit tạo khung từ các vùng phân lớp của SegFormer. Nếu có `models/ufld-culane/culane_18.onnx`, Orbit dùng UFLD khi thiếu CLRNet. Đặt `ORBIT_LANE_MODEL=ufld` trong `.env` để chọn UFLD. Chép `.env.example` thành `.env` để chỉnh cổng máy chủ hoặc bật chế độ giả lập bằng `USE_MOCK_SEGMENTATION=true`.
+
+Thử CLRNet TuSimple R18 bằng cách tải [bản ONNX của X-AnyLabeling](https://github.com/CVHub520/X-AnyLabeling/releases/download/v0.2.0/clrnet_tusimple_r18.onnx) vào `models/clrnet-tusimple/clrnet_tusimple_r18.onnx` và đặt `ORBIT_LANE_MODEL=clrnet-tusimple`.
 
 ### API
 

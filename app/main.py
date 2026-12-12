@@ -9,8 +9,9 @@ import uuid
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 from fastapi import FastAPI, Request
@@ -26,6 +27,7 @@ from app.vision.depth import DepthAnythingV2Model
 from app.vision.lane_detection import detect_ego_lane, selected_lane_model
 from app.vision.segmentation import create_segmentation_model
 from app.vision.traffic import TrafficDetector
+from app.vision.traffic_sign import TrafficSignDetector
 
 WEB_DIR = Path(__file__).resolve().parent / "web"
 TRAFFIC_PATH = PROJECT_ROOT / "models" / "pekingu-rtdetrv2-s"
@@ -36,6 +38,12 @@ class VideoSession:
     source_id: str | None
     accessed_at: float
     segmentation_state: dict | None = None
+    frame_index: int = 0
+    frame_shape: tuple[int, int] | None = None
+    last_segmentation: Any = None
+    last_lane: Any = None
+    last_boxes: Any = None
+    last_signs: list = field(default_factory=list)
 
 
 class DashcamPipeline:
@@ -46,6 +54,7 @@ class DashcamPipeline:
         self.model_status = "loading"
         self.lane_model: str | None = None
         self.detector: TrafficDetector | None = None
+        self.sign_detector: TrafficSignDetector | None = None
         self.depth: DepthAnythingV2Model | None = None
         self.pending = 0
         self.sessions: OrderedDict[str, VideoSession] = OrderedDict()
@@ -57,8 +66,32 @@ class DashcamPipeline:
         if not self.mock:
             self.lane_model = selected_lane_model()
             device = self.config.models.segmentation.device
-            if (TRAFFIC_PATH / "model.safetensors").is_file():
-                self.detector = TrafficDetector(TRAFFIC_PATH, device)
+            traffic_cfg = self.config.models.traffic
+            if traffic_cfg.enabled:
+                traffic_path = PROJECT_ROOT / traffic_cfg.weights_path
+                if traffic_path.is_file():
+                    self.detector = TrafficDetector(
+                        traffic_path,
+                        traffic_cfg.device,
+                        imgsz=traffic_cfg.imgsz,
+                        conf=traffic_cfg.conf_threshold,
+                    )
+                elif (TRAFFIC_PATH / "model.safetensors").is_file():
+                    self.detector = TrafficDetector(TRAFFIC_PATH, device)
+            sign_cfg = self.config.models.traffic_sign
+            sign_weights = PROJECT_ROOT / sign_cfg.weights_path
+            if sign_cfg.enabled and sign_weights.is_file():
+                sign_labels = (
+                    PROJECT_ROOT / sign_cfg.labels_path if sign_cfg.labels_path else None
+                )
+                self.sign_detector = TrafficSignDetector(
+                    weights_path=sign_weights,
+                    labels_path=sign_labels,
+                    device=sign_cfg.device,
+                    imgsz=sign_cfg.imgsz,
+                    conf=sign_cfg.conf_threshold,
+                    iou=sign_cfg.iou_threshold,
+                )
             depth = self.config.models.depth
             depth_path = PROJECT_ROOT / depth.weights_path
             if depth.enabled and (depth_path / "model.safetensors").is_file():
@@ -90,16 +123,57 @@ class DashcamPipeline:
         return session
 
     def _predict(self, frame: np.ndarray, session: VideoSession):
-        lane = self.lane_worker.submit(detect_ego_lane, frame, self.lane_model)
-        try:
+        shape = frame.shape[:2]
+        cold = (
+            self.mock
+            or session.frame_shape != shape
+            or session.last_segmentation is None
+        )
+        if cold:
+            lane = self.lane_worker.submit(detect_ego_lane, frame, self.lane_model)
+            try:
+                self.segmentation.restore_temporal_state(session.segmentation_state)
+                segmentation = self.segmentation.predict(frame)
+                session.segmentation_state = self.segmentation.capture_temporal_state()
+                boxes = self.detector.detect(frame) if self.detector else None
+                signs = self.sign_detector.detect(frame) if self.sign_detector else []
+                inverse_depth = self.depth.predict_inverse_depth(frame) if self.depth else None
+            finally:
+                lane_result = lane.result()
+            session.frame_shape = shape
+            session.frame_index = 1
+            session.last_segmentation = segmentation
+            session.last_lane = lane_result
+            session.last_boxes = boxes
+            session.last_signs = signs
+            return segmentation, lane_result, inverse_depth, boxes, signs
+
+        phase = session.frame_index % 3
+        session.frame_index += 1
+        inverse_depth = None
+        if phase == 0:
+            session.last_boxes = self.detector.detect(frame) if self.detector else None
+            session.last_signs = self.sign_detector.detect(frame) if self.sign_detector else []
+        elif phase == 1:
             self.segmentation.restore_temporal_state(session.segmentation_state)
-            segmentation = self.segmentation.predict(frame)
+            session.last_segmentation = self.segmentation.predict(frame)
             session.segmentation_state = self.segmentation.capture_temporal_state()
-            boxes = self.detector.detect(frame) if self.detector else None
-            inverse_depth = self.depth.predict_inverse_depth(frame) if self.depth else None
-        finally:
-            lane_result = lane.result()
-        return segmentation, lane_result, inverse_depth, boxes
+            session.last_signs = self.sign_detector.detect(frame) if self.sign_detector else []
+            if self.depth:
+                inverse_depth = self.depth.predict_inverse_depth(frame)
+        else:
+            lane = self.lane_worker.submit(detect_ego_lane, frame, self.lane_model)
+            try:
+                session.last_boxes = self.detector.detect(frame) if self.detector else None
+            finally:
+                session.last_lane = lane.result()
+        return (
+            session.last_segmentation,
+            session.last_lane,
+            inverse_depth,
+            session.last_boxes,
+            session.last_signs,
+        )
 
     def _complete(self, work: asyncio.Future) -> None:
         self.pending -= 1

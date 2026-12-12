@@ -8,6 +8,8 @@ import numpy as np
 from app.api.routes import _encode_overlay_png
 from app.core.types import SegmentationResult, SemanticClass
 from app.main import create_app
+from app.vision.lane_detection import LaneEstimate
+from app.vision.traffic_sign import TrafficSignDetection
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -35,6 +37,15 @@ async def test_dashcam_returns_road_mask_and_traffic_boxes():
     mask[20:37, 140:148] = SemanticClass.PERSON
     mask[66:79, 81:99] = SemanticClass.OBSTACLE_GENERIC
     mask[20:35, 77:95] = SemanticClass.OBSTACLE_GENERIC
+    lane = LaneEstimate("unknown", markings=(((.4, .5), (.2, .9)),))
+    signs = [
+        TrafficSignDetection(
+            class_id=64,
+            label="Dừng lại",
+            confidence=0.88,
+            box=(110, 18, 22, 22),
+        )
+    ]
 
     class FakePipeline:
         model_status = "ready"
@@ -45,7 +56,7 @@ async def test_dashcam_returns_road_mask_and_traffic_boxes():
             assert session_id == "test-tab"
             segmentation = SegmentationResult(processing_time_ms=12)
             segmentation.set_masks(mask)
-            return segmentation, None, None, None
+            return segmentation, lane, None, None, signs
 
     app = create_app()
     app.state.pipeline = FakePipeline()
@@ -56,6 +67,9 @@ async def test_dashcam_returns_road_mask_and_traffic_boxes():
         page = await client.get("/")
         assert "Orbit Dashcam" in page.text
         assert 'id="fileInput"' in page.text
+        assert 'id="signToggle"' in page.text
+        assert 'id="signNotice"' in page.text
+        assert 'id="signMetric"' in page.text
         script = (ROOT / "app" / "web" / "app.js").read_text(encoding="utf-8-sig")
         assert "/api/dashcam/analyze" in script
         response = await client.post(
@@ -74,6 +88,16 @@ async def test_dashcam_returns_road_mask_and_traffic_boxes():
         {"kind": "obstacle", "box": [81, 66, 18, 13]},
     ]
     assert data["focus_index"] == 3
+    assert data["traffic_signs"] == [
+        {
+            "class_id": 64,
+            "label": "Dừng lại",
+            "confidence": 0.88,
+            "box": [110, 18, 22, 22],
+        }
+    ]
+    assert data["ego_lane"]["position"] == "unknown"
+    assert data["ego_lane"]["markings"] == [[[.4, .5], [.2, .9]]]
     png = np.frombuffer(base64.b64decode(data["road_overlay"]), dtype=np.uint8)
     overlay = cv2.imdecode(png, cv2.IMREAD_UNCHANGED)
     assert np.array_equal(overlay[:, :, 3] > 0, mask == SemanticClass.ROAD)

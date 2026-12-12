@@ -7,8 +7,8 @@
     <meta name="page-type" content="software" />
     <meta name="site-kind" content="software" />
     <title>Orbit Dashcam</title>
-    <link rel="stylesheet" href="/static/styles.css?v=lane-track-1" />
-    <script src="/static/app.js?v=road-lane-tracking-1" defer></script>
+    <link rel="stylesheet" href="/static/styles.css?v=dashcam-overlay-6" />
+    <script src="/static/app.js?v=dashcam-overlay-10" defer></script>
   </head>
   <body>
     <main id="workspace">
@@ -27,18 +27,8 @@
       <div class="hud-notices">
         <p id="detectionNotice" class="detection-notice" role="status" hidden></p>
         <p id="laneNotice" class="lane-notice" role="status" hidden></p>
+        <p id="signNotice" class="sign-notice" role="status" hidden></p>
       </div>
-
-      <section id="visionPanel" class="vision" aria-labelledby="visionTitle" hidden>
-        <header class="vision-header">
-          <h2 id="visionTitle">Sơ đồ nhận diện</h2>
-          <span id="visionScale">Theo khung ảnh</span>
-        </header>
-        <div class="vision-viewport">
-          <canvas id="visionCanvas" aria-hidden="true"></canvas>
-          <p id="visionEmpty">Đang chờ nhận diện…</p>
-        </div>
-      </section>
 
       <div class="hud-controls" aria-label="Điều khiển dashcam" role="group">
         <p id="message" class="message" role="status" hidden></p>
@@ -60,12 +50,15 @@
             <summary class="button">Chi tiết</summary>
             <div class="details-content">
               <label class="mask-control"><input id="roadToggle" type="checkbox" checked /> Hiện vùng mặt đường</label>
+              <label class="mask-control"><input id="signToggle" type="checkbox" checked /> Hiện biển báo</label>
+              <p class="lane-legend"><span>Làn đã chọn</span><span>Vạch lân cận</span></p>
               <dl class="metrics" aria-label="Kết quả khung hình gần nhất">
                 <div><dt>Mặt đường</dt><dd id="roadMetric">—</dd></div>
                 <div><dt><i class="vehicle"></i>Xe</dt><dd id="vehicleMetric">—</dd></div>
                 <div><dt><i class="two-wheeler"></i>Xe hai bánh</dt><dd id="bikeMetric">—</dd></div>
                 <div><dt><i class="person"></i>Người đi bộ</dt><dd id="personMetric">—</dd></div>
                 <div><dt><i class="obstacle"></i>Vật cản</dt><dd id="obstacleMetric">—</dd></div>
+                <div><dt><i class="traffic-sign"></i>Biển báo</dt><dd id="signMetric">—</dd></div>
                 <div><dt>Suy luận</dt><dd id="latencyMetric">—</dd></div>
               </dl>
             </div>

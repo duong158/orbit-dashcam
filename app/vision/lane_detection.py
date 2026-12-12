@@ -1,7 +1,8 @@
 """Estimate the boundaries of the camera's current lane from UFLD row anchors."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import lru_cache
+from math import log
 from os import cpu_count, getenv
 from pathlib import Path
 from typing import Literal
@@ -10,16 +11,21 @@ import cv2
 import numpy as np
 
 
+LaneLine = tuple[tuple[float, float], ...]
+
+
 @dataclass(frozen=True, slots=True)
 class LaneEstimate:
     position: Literal["unknown", "center", "left", "right"]
-    left: tuple[tuple[float, float], ...] = ()
-    right: tuple[tuple[float, float], ...] = ()
+    left: LaneLine = ()
+    right: LaneLine = ()
     hold_allowed: bool = False
+    markings: tuple[LaneLine, ...] = ()
 
 
 MODEL_PATH = Path(__file__).resolve().parents[2] / "models" / "ufld-culane" / "culane_18.onnx"
 CLRNET_PATH = MODEL_PATH.parents[1] / "clrnet-culane" / "culane_dla34.onnx"
+CLRNET_TUSIMPLE_PATH = MODEL_PATH.parents[1] / "clrnet-tusimple" / "clrnet_tusimple_r18.onnx"
 CLRNET_CROP = 270 / 590
 ROW_ANCHORS = np.asarray([121, 131, 141, 150, 160, 170, 180, 189, 199, 209, 219,
                           228, 238, 248, 258, 267, 277, 287], dtype=np.float32) / 288
@@ -29,8 +35,10 @@ STD = np.asarray([.229, .224, .225], dtype=np.float32)
 
 def selected_lane_model() -> str | None:
     requested = getenv("ORBIT_LANE_MODEL", "auto").lower()
-    if requested not in {"auto", "clrnet", "ufld"}:
-        raise ValueError("ORBIT_LANE_MODEL must be auto, clrnet, or ufld")
+    if requested not in {"auto", "clrnet", "clrnet-tusimple", "ufld"}:
+        raise ValueError("ORBIT_LANE_MODEL must be auto, clrnet, clrnet-tusimple, or ufld")
+    if requested == "clrnet-tusimple" and CLRNET_TUSIMPLE_PATH.is_file():
+        return requested
     if requested in {"auto", "clrnet"} and CLRNET_PATH.is_file():
         return "clrnet"
     if requested in {"auto", "ufld"} and MODEL_PATH.is_file():
@@ -106,7 +114,58 @@ def _load_session(path=MODEL_PATH):
     options = ort.SessionOptions()
     options.intra_op_num_threads = min(6, cpu_count() or 1)
     options.add_session_config_entry("session.intra_op.allow_spinning", "0")
-    return ort.InferenceSession(str(path), sess_options=options, providers=["CPUExecutionProvider"])
+    options.log_severity_level = 3
+    available = ort.get_available_providers()
+    providers = (
+        ["CUDAExecutionProvider", "CPUExecutionProvider"]
+        if "CUDAExecutionProvider" in available
+        else ["CPUExecutionProvider"]
+    )
+    return ort.InferenceSession(str(path), sess_options=options, providers=providers)
+
+
+def _clrnet_sample_range(prediction: np.ndarray) -> tuple[int, int]:
+    start = int(np.clip(round(float(prediction[2]) * 71), 0, 71))
+    span = int(np.clip(round(float(prediction[5]) * 71), 0, 72))
+    end = min(start + span, 72)
+    xs = prediction[6:]
+    while start > 0 and 0 <= xs[start - 1] <= 1:
+        start -= 1
+    return start, end
+
+
+def _clrnet_markings(logits: np.ndarray, crop: float) -> tuple[LaneLine, ...]:
+    predictions = logits[0]
+    scores = predictions[:, 1] - predictions[:, 0]
+    # A two-class softmax confidence of .4 is equivalent to this logit margin.
+    minimum_score = log(.4 / .6)
+    order = np.argsort(-scores, kind="stable")
+    ys = np.linspace(1, crop, 72)
+    selected = []
+    lines = []
+    for index in order:
+        if scores[index] < minimum_score:
+            break
+        prediction = predictions[index]
+        if not np.isfinite(prediction).all():
+            continue
+        start, end = _clrnet_sample_range(prediction)
+        xs = np.full(72, np.nan)
+        sample = prediction[6 + start:6 + end]
+        xs[start:end] = np.where((0 <= sample) & (sample <= 1), sample, np.nan)
+        valid = np.isfinite(xs)
+        if valid.sum() < 2:
+            continue
+        for other in selected:
+            overlap = valid & np.isfinite(other)
+            if overlap.any() and np.mean(np.abs(xs[overlap] - other[overlap])) < 50 / 1279:
+                break
+        else:
+            selected.append(xs)
+            lines.append(tuple(zip(xs[valid][::-1].tolist(), ys[valid][::-1].tolist())))
+            if len(lines) == 5:
+                break
+    return tuple(lines)
 
 
 def decode_clrnet_ego_lane(logits: np.ndarray, crop: float) -> LaneEstimate:
@@ -126,13 +185,9 @@ def decode_clrnet_ego_lane(logits: np.ndarray, crop: float) -> LaneEstimate:
         prediction = predictions[index]
         if not np.isfinite(prediction).all():
             continue
-        start = int(np.clip(round(float(prediction[2]) * 71), 0, 71))
-        span = int(np.clip(round(float(prediction[5]) * 71), 0, 72))
-        end = start + span
+        start, end = _clrnet_sample_range(prediction)
         xs = prediction[6:]
         valid = (xs >= 0) & (xs <= 1)
-        while start > 0 and valid[start - 1]:
-            start -= 1
         valid &= (rows >= start) & (rows < end)
         if not valid[reference]:
             continue
@@ -209,20 +264,27 @@ def detect_ego_lane(frame: np.ndarray, model: str | None) -> LaneEstimate | None
     """Return None when there is no local checkpoint, or unknown with insufficient evidence."""
     if model is None:
         return None
-    use_clrnet = model == "clrnet"
-    session = _load_session(CLRNET_PATH) if use_clrnet else _load_session()
+    use_clrnet = model in {"clrnet", "clrnet-tusimple"}
+    model_path = {
+        "clrnet": CLRNET_PATH,
+        "clrnet-tusimple": CLRNET_TUSIMPLE_PATH,
+    }.get(model, MODEL_PATH)
+    session = _load_session(model_path)
     if session is None:
         return None
     height, width = frame.shape[:2]
     if width < 1.2 * height:
         return LaneEstimate("unknown")
+    markings = ()
     if use_clrnet:
         crop = round(height * CLRNET_CROP)
-        image = cv2.resize(frame[crop:], (800, 320))
+        interpolation = cv2.INTER_CUBIC if model == "clrnet-tusimple" else cv2.INTER_LINEAR
+        image = cv2.resize(frame[crop:], (800, 320), interpolation=interpolation)
         normalized = image.astype(np.float32) / 255
         tensor = np.ascontiguousarray(normalized.transpose(2, 0, 1)[None])
         logits = session.run(None, {session.get_inputs()[0].name: tensor})[0]
         lane = decode_clrnet_ego_lane(logits, crop / height)
+        markings = _clrnet_markings(logits, crop / height)
     else:
         image = cv2.cvtColor(cv2.resize(frame, (800, 288)), cv2.COLOR_BGR2RGB)
         normalized = (image.astype(np.float32) / 255 - MEAN) / STD
@@ -230,10 +292,10 @@ def detect_ego_lane(frame: np.ndarray, model: str | None) -> LaneEstimate | None
         logits = session.run(None, {session.get_inputs()[0].name: tensor})[0]
         lane = decode_ego_lane(logits)
     if not lane.left:
-        return lane
+        return replace(lane, markings=markings)
     contrast = _marking_contrast(frame)
     if _has_interior_marking(contrast, lane):
-        return LaneEstimate("unknown")
+        return LaneEstimate("unknown", markings=markings)
     if not _supports_boundaries(contrast, lane):
-        return LaneEstimate("unknown", hold_allowed=True)
-    return lane
+        return LaneEstimate("unknown", hold_allowed=True, markings=markings)
+    return replace(lane, markings=markings)
