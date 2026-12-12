@@ -133,12 +133,6 @@ class SegmentationModelConfig(BaseModel):
     )
 
 
-class DepthModelConfig(BaseModel):
-    enabled: bool = True
-    weights_path: str = "models/depth-anything-v2-small"
-    device: str = "cuda"
-
-
 class TrafficModelConfig(BaseModel):
     enabled: bool = True
     weights_path: str = "models/yolo11n-coco/yolo11n.pt"
@@ -159,7 +153,6 @@ class TrafficSignModelConfig(BaseModel):
 
 class ModelsConfig(BaseModel):
     segmentation: SegmentationModelConfig = Field(default_factory=SegmentationModelConfig)
-    depth: DepthModelConfig = Field(default_factory=DepthModelConfig)
     traffic: TrafficModelConfig = Field(default_factory=TrafficModelConfig)
     traffic_sign: TrafficSignModelConfig = Field(default_factory=TrafficSignModelConfig)
 

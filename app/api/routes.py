@@ -15,7 +15,6 @@ from app.core.config import get_config
 from app.core.errors import InferenceQueueFullError
 from app.core.metrics import metrics
 from app.core.types import SemanticClass
-from app.vision.dashcam_depth import SceneDepth, build_scene_depth
 from app.vision.lane_detection import LaneEstimate
 from app.vision.traffic_sign import TrafficSignDetection
 
@@ -45,7 +44,6 @@ async def health_check(request: Request):
             if pipeline and getattr(pipeline, "sign_detector", None)
             else None
         ),
-        "dashcam_scene_depth": "depth-anything-v2-small" if pipeline and pipeline.depth else None,
         "dashcam_lane_model": pipeline.lane_model if pipeline else None,
         "web_analysis_max_width": config.web_analysis_max_width,
         "web_jpeg_quality": config.web_jpeg_quality,
@@ -144,7 +142,6 @@ class DashcamFrame(BaseModel):
     traffic_signs: list[TrafficSignDetection] = Field(default_factory=list)
     focus_index: int | None = None
     ego_lane: LaneEstimate | None = None
-    scene_depth: SceneDepth | None = None
     inference_ms: float
 
 
@@ -175,14 +172,13 @@ async def analyze_dashcam(
     session = request.headers.get("X-Navigation-Session", "default")[:128]
     started = perf_counter()
     try:
-        segmentation, lane, inverse_depth, detected, *extra = await pipeline.analyze(
+        segmentation, lane, detected, traffic_signs = await pipeline.analyze(
             frame, source_id, session
         )
     except InferenceQueueFullError as error:
         raise HTTPException(
             status_code=429, detail=str(error), headers={"Retry-After": "1"},
         ) from error
-    traffic_signs = extra[0] if extra else []
 
     mask = segmentation.get_class_mask()
     if mask is None:
@@ -225,13 +221,12 @@ async def analyze_dashcam(
         default=None,
     )
 
-    scene_depth = build_scene_depth(inverse_depth, road, [obj.box for obj in objects]) if inverse_depth is not None else None
     inference_ms = (perf_counter() - started) * 1000
     metrics.record_analysis(latency_ms=inference_ms)
     return DashcamFrame(
         width=width, height=height, road_fraction=float(road.mean()),
         road_overlay=_encode_overlay_png(overlay), objects=objects,
         traffic_signs=traffic_signs,
-        focus_index=focus_index, ego_lane=lane, scene_depth=scene_depth,
+        focus_index=focus_index, ego_lane=lane,
         inference_ms=inference_ms,
     )

@@ -43,11 +43,6 @@ segmentation:
   temporal_scene_cut_threshold: 0.22
   num_classes: 12
 
-depth:
-  enabled: false
-  weights_path: "models/depth-anything-v2-small"
-  device: "cuda"
-
 traffic:
   enabled: true
   weights_path: "models/yolo11n-coco/yolo11n.pt"

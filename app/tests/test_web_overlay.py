@@ -49,6 +49,10 @@ async def test_dashcam_returns_road_mask_and_traffic_boxes():
 
     class FakePipeline:
         model_status = "ready"
+        mock = False
+        detector = None
+        sign_detector = None
+        lane_model = None
 
         async def analyze(self, frame, source_id, session_id):
             assert frame.shape[:2] == mask.shape
@@ -56,7 +60,7 @@ async def test_dashcam_returns_road_mask_and_traffic_boxes():
             assert session_id == "test-tab"
             segmentation = SegmentationResult(processing_time_ms=12)
             segmentation.set_masks(mask)
-            return segmentation, lane, None, None, signs
+            return segmentation, lane, None, signs
 
     app = create_app()
     app.state.pipeline = FakePipeline()
@@ -72,6 +76,9 @@ async def test_dashcam_returns_road_mask_and_traffic_boxes():
         assert 'id="signMetric"' in page.text
         script = (ROOT / "app" / "web" / "app.js").read_text(encoding="utf-8-sig")
         assert "/api/dashcam/analyze" in script
+        health = await client.get("/api/health")
+        assert health.status_code == 200
+        assert "dashcam_scene_depth" not in health.json()
         response = await client.post(
             "/api/dashcam/analyze?source_id=clip",
             headers={"X-Navigation-Session": "test-tab"},
@@ -79,6 +86,7 @@ async def test_dashcam_returns_road_mask_and_traffic_boxes():
         )
 
     data = response.raise_for_status().json()
+    assert "scene_depth" not in data
     assert data["inference_ms"] >= 0
     assert data["road_fraction"] == float((mask == SemanticClass.ROAD).mean())
     assert data["objects"] == [

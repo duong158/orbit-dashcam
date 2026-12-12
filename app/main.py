@@ -23,7 +23,6 @@ from app.core.config import PROJECT_ROOT, get_config, load_config
 from app.core.errors import InferenceQueueFullError
 from app.core.logger import get_logger, setup_logging
 from app.core.metrics import metrics
-from app.vision.depth import DepthAnythingV2Model
 from app.vision.lane_detection import detect_ego_lane, selected_lane_model
 from app.vision.segmentation import create_segmentation_model
 from app.vision.traffic import TrafficDetector
@@ -55,7 +54,6 @@ class DashcamPipeline:
         self.lane_model: str | None = None
         self.detector: TrafficDetector | None = None
         self.sign_detector: TrafficSignDetector | None = None
-        self.depth: DepthAnythingV2Model | None = None
         self.pending = 0
         self.sessions: OrderedDict[str, VideoSession] = OrderedDict()
         self.worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="orbit-vision")
@@ -92,10 +90,6 @@ class DashcamPipeline:
                     conf=sign_cfg.conf_threshold,
                     iou=sign_cfg.iou_threshold,
                 )
-            depth = self.config.models.depth
-            depth_path = PROJECT_ROOT / depth.weights_path
-            if depth.enabled and (depth_path / "model.safetensors").is_file():
-                self.depth = DepthAnythingV2Model(depth_path, depth.device)
 
         width = self.config.frame_processing.web_analysis_max_width
         for height in dict.fromkeys((round(width * 9 / 16), round(width * 3 / 4))):
@@ -137,7 +131,6 @@ class DashcamPipeline:
                 session.segmentation_state = self.segmentation.capture_temporal_state()
                 boxes = self.detector.detect(frame) if self.detector else None
                 signs = self.sign_detector.detect(frame) if self.sign_detector else []
-                inverse_depth = self.depth.predict_inverse_depth(frame) if self.depth else None
             finally:
                 lane_result = lane.result()
             session.frame_shape = shape
@@ -146,11 +139,10 @@ class DashcamPipeline:
             session.last_lane = lane_result
             session.last_boxes = boxes
             session.last_signs = signs
-            return segmentation, lane_result, inverse_depth, boxes, signs
+            return segmentation, lane_result, boxes, signs
 
         phase = session.frame_index % 3
         session.frame_index += 1
-        inverse_depth = None
         if phase == 0:
             session.last_boxes = self.detector.detect(frame) if self.detector else None
             session.last_signs = self.sign_detector.detect(frame) if self.sign_detector else []
@@ -159,8 +151,6 @@ class DashcamPipeline:
             session.last_segmentation = self.segmentation.predict(frame)
             session.segmentation_state = self.segmentation.capture_temporal_state()
             session.last_signs = self.sign_detector.detect(frame) if self.sign_detector else []
-            if self.depth:
-                inverse_depth = self.depth.predict_inverse_depth(frame)
         else:
             lane = self.lane_worker.submit(detect_ego_lane, frame, self.lane_model)
             try:
@@ -170,7 +160,6 @@ class DashcamPipeline:
         return (
             session.last_segmentation,
             session.last_lane,
-            inverse_depth,
             session.last_boxes,
             session.last_signs,
         )
