@@ -54,3 +54,5 @@ uv sync --locked --all-extras
 uv run ruff check app
 uv run pytest
 ```
+
+## [DEMO](https://drive.google.com/file/d/1_Y1tQpR-8n6hswte-4p5EW5qwWbLTR4x/view?usp=sharing)
